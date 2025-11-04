@@ -1,0 +1,287 @@
+import os
+import csv
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+from datetime import datetime
+from tkcalendar import Calendar
+import threading
+import webbrowser
+
+# ======================== Helper Functions =========================
+
+def ensure_data_folder():
+    if not os.path.exists('data'):
+        os.makedirs('data')
+
+def get_today_filename():
+    today = datetime.now().strftime('%Y-%m-%d')
+    return os.path.join('data', f'{today}.csv')
+
+def open_data_folder():
+    path = os.path.abspath('data')
+    os.startfile(path)
+
+# ======================== Main Application =========================
+class ChillerMonitorApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title('Chiller Plant Efficiency Monitor')
+        self.geometry('1350x700')
+        self.resizable(True, True)
+        self.configure(bg='#e7edf3')
+
+        ensure_data_folder()
+        self.filename = get_today_filename()
+
+        style = ttk.Style(self)
+        style.theme_use('clam')
+        style.configure('Treeview', background='#f9fbfd', fieldbackground='#f9fbfd', font=('Segoe UI', 10))
+        style.configure('Treeview.Heading', background='#4a90e2', foreground='white', font=('Segoe UI', 10, 'bold'))
+        style.map('Treeview', background=[('selected', '#a7c7f2')])
+
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(expand=True, fill='both', padx=10, pady=10)
+
+        self.current_tab = ttk.Frame(self.notebook)
+        self.history_tab = ttk.Frame(self.notebook)
+
+        self.notebook.add(self.current_tab, text='Current Day')
+        self.notebook.add(self.history_tab, text='History / Past Data')
+
+        self.create_current_day_tab()
+        self.create_history_tab()
+
+        self.update_clock()
+
+    # ==================== Current Day Tab ======================
+
+    def create_current_day_tab(self):
+        frame_top = tk.Frame(self.current_tab, bg='#e7edf3')
+        frame_top.pack(fill='x', pady=5)
+
+        self.clock_label = tk.Label(frame_top, text='', font=('Segoe UI', 14, 'bold'), bg='#e7edf3', fg='#333')
+        self.clock_label.pack(side='left', padx=10)
+
+        open_btn = ttk.Button(frame_top, text='📂 Open Data Folder', command=open_data_folder)
+        open_btn.pack(side='right', padx=10)
+
+        frame_input = tk.Frame(self.current_tab, bg='#e7edf3')
+        frame_input.pack(pady=10)
+
+        labels = ['MDP1', 'MDP2', 'MDP3', 'MDP4', 'MDP5', 'MDP6', 'Chiller1', 'Chiller2', 'Chiller3', 'Chiller4', 'Chiller5', 'Chiller6']
+        self.entries = {}
+
+        for i, lbl in enumerate(labels):
+            tk.Label(frame_input, text=lbl, bg='#e7edf3', font=('Segoe UI', 10)).grid(row=0, column=i, padx=5, pady=5)
+            entry = ttk.Entry(frame_input, width=8)
+            entry.grid(row=1, column=i, padx=5, pady=5)
+            self.entries[lbl] = entry
+
+        save_btn = ttk.Button(self.current_tab, text='💾 Save Data', command=self.save_data)
+        save_btn.pack(pady=10)
+
+        # Treeview Table
+        columns = ['Time'] + labels + ['Total kW', 'Total TR', 'kW/TR']
+        self.tree = ttk.Treeview(self.current_tab, columns=columns, show='headings', height=18)
+
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=85, anchor='center')
+
+        self.tree.pack(expand=True, fill='both', padx=10, pady=5)
+        self.populate_time_rows()
+        self.load_today_data()
+        self.highlight_current_hour()
+
+    def populate_time_rows(self):
+        for h in range(24):
+            time_label = f'{h:02d}:00'
+            self.tree.insert('', 'end', values=[time_label] + [''] * 15)
+
+    def update_clock(self):
+        now = datetime.now()
+        self.clock_label.config(text=now.strftime('%B %d, %Y — %H:%M:%S'))
+        self.highlight_current_hour()
+        self.after(1000, self.update_clock)
+
+    def highlight_current_hour(self):
+        current_hour = datetime.now().hour
+        for i, item in enumerate(self.tree.get_children()):
+            if i == current_hour:
+                self.tree.item(item, tags=('highlight',))
+            else:
+                self.tree.item(item, tags=('normal',))
+        self.tree.tag_configure('highlight', background='#cce0ff')
+        self.tree.tag_configure('normal', background='white')
+
+    def save_data(self):
+        data = []
+        for lbl, entry in self.entries.items():
+            value = entry.get().strip()
+            data.append(value if value else '')
+
+        current_hour = datetime.now().hour
+        time_label = f'{current_hour:02d}:00'
+        total_kw = sum(float(self.entries[f'MDP{i}'].get() or 0) for i in range(1, 7))
+        total_tr = sum(float(self.entries[f'Chiller{i}'].get() or 0) for i in range(1, 7))
+        efficiency = round(total_kw / total_tr, 2) if total_tr != 0 else ''
+
+        row_data = [time_label] + data + [total_kw, total_tr, efficiency]
+
+        # Overwrite confirmation
+        existing_rows = self.tree.get_children()
+        if existing_rows:
+            target_row = existing_rows[current_hour]
+            current_values = self.tree.item(target_row, 'values')
+            if any(current_values[1:]):
+                confirm = messagebox.askyesno('Confirm Overwrite', f'Data already exists for {time_label}. Overwrite?')
+                if not confirm:
+                    return
+
+        # Save to Treeview
+        self.tree.delete(existing_rows[current_hour])
+        self.tree.insert('', current_hour, values=row_data)
+
+        # Save to CSV
+        ensure_data_folder()
+        with open(self.filename, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(['Time'] + list(self.entries.keys()) + ['Total kW', 'Total TR', 'kW/TR'])
+            for item in self.tree.get_children():
+                writer.writerow(self.tree.item(item)['values'])
+
+        for e in self.entries.values():
+            e.delete(0, tk.END)
+        self.entries['MDP1'].focus()
+        messagebox.showinfo('Saved', f'Data saved for {time_label}')
+
+    def load_today_data(self):
+        if not os.path.exists(self.filename):
+            return
+        with open(self.filename, 'r') as f:
+            reader = csv.reader(f)
+            next(reader, None)
+            data = list(reader)
+        for i, row in enumerate(data):
+            if i < len(self.tree.get_children()):
+                item = self.tree.get_children()[i]
+                self.tree.item(item, values=row)
+
+    # ==================== History Tab ======================
+
+    def create_history_tab(self):
+        frame_top = tk.Frame(self.history_tab, bg='#e7edf3')
+        frame_top.pack(fill='x', pady=10)
+
+        self.calendar = Calendar(frame_top, selectmode='day', date_pattern='yyyy-mm-dd')
+        self.calendar.pack(side='left', padx=10)
+
+        ttk.Button(frame_top, text='📂 Open Data Folder', command=open_data_folder).pack(side='right', padx=5)
+        ttk.Button(frame_top, text='🔄 Reload', command=self.load_selected_date).pack(side='right', padx=5)
+
+        frame_search = tk.Frame(self.history_tab, bg='#e7edf3')
+        frame_search.pack(fill='x', pady=5)
+
+        tk.Label(frame_search, text='Search:', bg='#e7edf3').pack(side='left', padx=5)
+        self.search_var = tk.StringVar()
+        search_entry = ttk.Entry(frame_search, textvariable=self.search_var)
+        search_entry.pack(side='left', padx=5)
+        search_entry.bind('<KeyRelease>', self.filter_history)
+
+        columns = ['Time', 'MDP1', 'MDP2', 'MDP3', 'MDP4', 'MDP5', 'MDP6', 'Chiller1', 'Chiller2', 'Chiller3', 'Chiller4', 'Chiller5', 'Chiller6', 'Total kW', 'Total TR', 'kW/TR']
+        self.history_tree = ttk.Treeview(self.history_tab, columns=columns, show='headings', height=20)
+
+        for col in columns:
+            self.history_tree.heading(col, text=col)
+            self.history_tree.column(col, width=85, anchor='center')
+
+        self.history_tree.pack(expand=True, fill='both', padx=10, pady=5)
+
+        frame_buttons = tk.Frame(self.history_tab, bg='#e7edf3')
+        frame_buttons.pack(pady=10)
+
+        ttk.Button(frame_buttons, text='✏️ Edit Selected', command=self.edit_selected).pack(side='left', padx=5)
+        ttk.Button(frame_buttons, text='❌ Delete Selected', command=self.delete_selected).pack(side='left', padx=5)
+
+        self.load_selected_date()
+
+    def load_selected_date(self):
+        date_str = self.calendar.get_date()
+        filename = os.path.join('data', f'{date_str}.csv')
+        for i in self.history_tree.get_children():
+            self.history_tree.delete(i)
+        if not os.path.exists(filename):
+            return
+        with open(filename, 'r') as f:
+            reader = csv.reader(f)
+            next(reader, None)
+            for row in reader:
+                self.history_tree.insert('', 'end', values=row)
+
+    def filter_history(self, event=None):
+        search_term = self.search_var.get().lower()
+        for item in self.history_tree.get_children():
+            values = self.history_tree.item(item)['values']
+            if any(search_term in str(v).lower() for v in values):
+                self.history_tree.reattach(item, '', 'end')
+            else:
+                self.history_tree.detach(item)
+
+    def edit_selected(self):
+        selected = self.history_tree.selection()
+        if not selected:
+            messagebox.showwarning('Select Row', 'Please select a row to edit.')
+            return
+        item = selected[0]
+        values = list(self.history_tree.item(item)['values'])
+
+        edit_win = tk.Toplevel(self)
+        edit_win.title('Edit Row')
+        edit_win.geometry('500x400')
+
+        entries = []
+        for i, val in enumerate(values[1:13], start=1):
+            tk.Label(edit_win, text=f'{self.history_tree.heading(i, "text")}:').pack()
+            ent = ttk.Entry(edit_win)
+            ent.insert(0, val)
+            ent.pack(pady=2)
+            entries.append(ent)
+
+        def save_edit():
+            if not messagebox.askyesno('Confirm Edit', 'Save changes to this row?'):
+                return
+            new_values = [values[0]] + [e.get() for e in entries] + values[13:]
+            self.history_tree.item(item, values=new_values)
+
+            date_str = self.calendar.get_date()
+            filename = os.path.join('data', f'{date_str}.csv')
+            with open(filename, 'w', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow(['Time', 'MDP1', 'MDP2', 'MDP3', 'MDP4', 'MDP5', 'MDP6', 'Chiller1', 'Chiller2', 'Chiller3', 'Chiller4', 'Chiller5', 'Chiller6', 'Total kW', 'Total TR', 'kW/TR'])
+                for row_id in self.history_tree.get_children():
+                    writer.writerow(self.history_tree.item(row_id)['values'])
+            edit_win.destroy()
+
+        ttk.Button(edit_win, text='Save', command=save_edit).pack(pady=10)
+
+    def delete_selected(self):
+        selected = self.history_tree.selection()
+        if not selected:
+            messagebox.showwarning('Select Row', 'Please select a row to delete.')
+            return
+        if not messagebox.askyesno('Confirm Delete', 'Are you sure you want to delete this row?'):
+            return
+        for item in selected:
+            self.history_tree.delete(item)
+
+        date_str = self.calendar.get_date()
+        filename = os.path.join('data', f'{date_str}.csv')
+        with open(filename, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow(['Time', 'MDP1', 'MDP2', 'MDP3', 'MDP4', 'MDP5', 'MDP6', 'Chiller1', 'Chiller2', 'Chiller3', 'Chiller4', 'Chiller5', 'Chiller6', 'Total kW', 'Total TR', 'kW/TR'])
+            for row_id in self.history_tree.get_children():
+                writer.writerow(self.history_tree.item(row_id)['values'])
+
+if __name__ == '__main__':
+    app = ChillerMonitorApp()
+    app.mainloop()
